@@ -1,0 +1,183 @@
+// ─── Prisma Config ───────────────────────────────────────────────────────────
+// This is the Prisma schema for SafeStreet.
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Role {
+  CITIZEN
+  FIELD_WORKER
+  SUPERVISOR
+  ADMIN
+}
+
+enum Department {
+  ROADS
+  LIGHTING
+  SANITATION
+  PARKS
+  DRAINAGE
+  GENERAL
+}
+
+enum IncidentCategory {
+  POTHOLE
+  BROKEN_LIGHT
+  ILLEGAL_DUMPING
+  FLOODING
+  DAMAGED_ROAD
+  PARK_DAMAGE
+  OTHER
+}
+
+enum Priority {
+  CRITICAL   // SLA: 24h
+  HIGH       // SLA: 72h
+  STANDARD   // SLA: 7 days
+}
+
+enum IncidentStatus {
+  PENDING          // just submitted, awaiting AI classification
+  OPEN             // classified, awaiting assignment
+  ASSIGNED         // assigned to a field worker
+  EN_ROUTE         // worker on their way
+  ON_SITE          // worker at location
+  RESOLVED         // work done
+  CLOSED           // citizen notified, case closed
+  DUPLICATE        // marked as duplicate of another incident
+}
+
+enum SlaFlag {
+  OK
+  AMBER  // within 20% of SLA deadline
+  RED    // SLA breached
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model User {
+  id           String     @id @default(uuid())
+  name         String
+  email        String     @unique
+  passwordHash String
+  role         Role       @default(CITIZEN)
+  department   Department?  // only relevant for FIELD_WORKER and SUPERVISOR
+
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relations
+  submittedIncidents  Incident[]    @relation("CitizenIncidents")
+  assignedIncidents   Incident[]    @relation("WorkerIncidents")
+  statusUpdates       StatusUpdate[]
+  refreshTokens       RefreshToken[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@map("refresh_tokens")
+}
+
+model Incident {
+  id              String           @id @default(uuid())
+  referenceNumber String           @unique  // e.g. SS-2024-00001
+  title           String
+  description     String
+  category        IncidentCategory
+  department      Department
+  priority        Priority         @default(STANDARD)
+  status          IncidentStatus   @default(PENDING)
+  slaFlag         SlaFlag          @default(OK)
+
+  // Location
+  latitude        Float
+  longitude       Float
+  addressText     String?          // human-readable address (optional)
+
+  // SLA
+  slaDeadline     DateTime
+
+  // AI classification metadata
+  aiRationale     String?          // one-sentence rationale from classifier
+  aiConfidence    Float?           // 0-1 score
+  aiOverridden    Boolean          @default(false)  // true if supervisor overrode
+
+  // Duplicate detection
+  duplicateOfId   String?
+  duplicateOf     Incident?        @relation("DuplicateIncidents", fields: [duplicateOfId], references: [id])
+  duplicates      Incident[]       @relation("DuplicateIncidents")
+
+  // Citizens & Workers
+  citizenId       String
+  citizen         User             @relation("CitizenIncidents", fields: [citizenId], references: [id])
+  workerId        String?
+  worker          User?            @relation("WorkerIncidents", fields: [workerId], references: [id])
+
+  // Resolution
+  resolutionNotes String?
+  resolvedAt      DateTime?
+  citizenMessage  String?          // AI-drafted message sent to citizen
+
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  // Relations
+  photos          IncidentPhoto[]
+  statusUpdates   StatusUpdate[]
+
+  @@map("incidents")
+}
+
+model IncidentPhoto {
+  id         String   @id @default(uuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  url        String
+  uploadedAt DateTime @default(now())
+
+  @@map("incident_photos")
+}
+
+model StatusUpdate {
+  id         String         @id @default(uuid())
+  incidentId String
+  incident   Incident       @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  status     IncidentStatus
+  notes      String?
+  updatedById String
+  updatedBy   User          @relation(fields: [updatedById], references: [id])
+  createdAt  DateTime       @default(now())
+
+  @@map("status_updates")
+}
+
+// ─── Hotspot Predictions (Bonus Phase 10) ────────────────────────────────────
+
+model HotspotPrediction {
+  id          String           @id @default(uuid())
+  category    IncidentCategory
+  gridCellLat Float            // centre of predicted hotspot cell
+  gridCellLng Float
+  confidence  Float            // 0-1 score
+  predictedMonth DateTime      // month this prediction is for
+  createdAt   DateTime         @default(now())
+
+  @@map("hotspot_predictions")
+}
